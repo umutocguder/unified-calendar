@@ -1,0 +1,36 @@
+{
+  "calendars": [
+    {
+      "name": "Google Personal",
+      "type": "ical_url",
+      "url": "https://calendar.google.com/calendar/ical/your_email@gmail.com/private-token/basic.ics",
+      "color": "#4285F4",
+      "enabled": true
+    },
+    {
+      "name": "Apple iCloud",
+      "type": "ical_url",
+      "url": "https://pXX-caldav.icloud.com/published/...",
+      "color": "#FF2D55",
+      "enabled": true
+    },
+    {
+      "name": "Work / Intetra",
+      "type": "local_or_url",
+      "path": "data/sample_work.ics",
+      "color": "#0078D4",
+      "enabled": true
+    },
+    {
+      "name": "Tech Talks & Meetups",
+      "type": "ical_url",
+      "url": "https://www.meetup.com/find/events.ics",
+      "color": "#10B981",
+      "enabled": true
+    }
+  ],
+  "export_settings": {
+    "output_ics": "data/unified_master.ics",
+    "output_json": "data/unified_master.json"
+  }
+}

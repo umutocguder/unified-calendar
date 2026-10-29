@@ -1,0 +1,50 @@
+# Created by 11Hopem
+# Copyright (c) 2026 11Hopem. All rights reserved.
+# Licensed under 11Hopem Proprietary License.
+
+# Byte-compiled / cache
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+
+# Environment, Secrets & Google API Tokens
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.cert
+*credentials*.json
+*service-account*.json
+token.json
+config/credentials.json
+config/calendars.json
+data/token.json
+data/test_token.json
+
+# Dependencies & Build
+node_modules/
+dist/
+build/
+.venv/
+venv/
+env/
+
+# Runtime Data & Exports
+data/*
+!data/.gitkeep
+*.log
+logs/
+
+# OS Metadata
+.DS_Store
+Thumbs.db
+
+# Internal AI context & prompt files (Rule 34)
+AGENTS.md
+CLAUDE.md
+WORKLOG.md
+.cursorrules
+.clinerules
+*.agent.md

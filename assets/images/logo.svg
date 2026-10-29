@@ -1,0 +1,25 @@
+<!-- Created by 11Hopem -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" width="100%" height="100%">
+  <defs>
+    <linearGradient id="calGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0284c7" />
+      <stop offset="50%" stop-color="#6366f1" />
+      <stop offset="100%" stop-color="#a855f7" />
+    </linearGradient>
+  </defs>
+  <rect width="200" height="200" rx="42" fill="#0b0f19" />
+  <!-- Calendar Body -->
+  <rect x="36" y="52" width="128" height="114" rx="20" fill="#1e293b" stroke="url(#calGrad)" stroke-width="4" />
+  <!-- Calendar Header Bar -->
+  <path d="M38 72 C38 60, 48 54, 60 54 L140 54 C152 54, 162 60, 162 72 L162 82 L38 82 Z" fill="url(#calGrad)" />
+  <!-- Rings -->
+  <rect x="62" y="40" width="10" height="24" rx="5" fill="#f8fafc" />
+  <rect x="128" y="40" width="10" height="24" rx="5" fill="#f8fafc" />
+  <!-- Grid Dots & Synced Sync Ring -->
+  <circle cx="67" cy="104" r="7" fill="#38bdf8" />
+  <circle cx="100" cy="104" r="7" fill="#818cf8" />
+  <circle cx="133" cy="104" r="7" fill="#c084fc" />
+  <circle cx="67" cy="134" r="7" fill="#38bdf8" opacity="0.6" />
+  <circle cx="100" cy="134" r="7" fill="#22c55e" />
+  <circle cx="133" cy="134" r="7" fill="#f59e0b" />
+</svg>

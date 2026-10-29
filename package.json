@@ -1,0 +1,13 @@
+{
+  "name": "unified-calendar",
+  "version": "1.0.0",
+  "description": "Unified calendar aggregator, deduplicator, and sync engine across Google, Apple, Outlook, and local city tech events.",
+  "author": "11Hopem <umutocgdr@gmail.com>",
+  "license": "11Hopem Proprietary",
+  "homepage": "https://11hopem.com",
+  "scripts": {
+    "sync": "python3 scripts/sync_calendars.py",
+    "test": "python3 -m unittest discover -s tests",
+    "lint": "python3 -m py_compile src/*.py scripts/*.py tests/*.py"
+  }
+}
