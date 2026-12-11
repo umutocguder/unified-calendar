@@ -1,0 +1,56 @@
+# Created by 11Hopem
+# Copyright (c) 2026 11Hopem. All rights reserved.
+# Licensed under the 11Hopem Proprietary License.
+
+name: Daily Calendar Rollover
+
+on:
+  schedule:
+    # 06:00 UTC == 09:00 Europe/Istanbul (UTC+3 year-round)
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Preview changes without mutating Google Calendar"
+        required: false
+        default: "false"
+        type: choice
+        options: ["false", "true"]
+
+jobs:
+  rollover:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Dependencies
+        run: |
+          pip install google-api-python-client google-auth-oauthlib google-auth-httplib2
+
+      - name: Verify Google OAuth Secrets
+        env:
+          HAS_CREDS: ${{ secrets.GOOGLE_CREDENTIALS_JSON != '' }}
+          HAS_TOKEN: ${{ secrets.GOOGLE_TOKEN_JSON != '' }}
+        run: |
+          if [ "$HAS_CREDS" != "true" ] || [ "$HAS_TOKEN" != "true" ]; then
+            echo "Missing GOOGLE_CREDENTIALS_JSON or GOOGLE_TOKEN_JSON repository secrets."
+            exit 1
+          fi
+
+      - name: Run Daily Rollover
+        env:
+          GOOGLE_CREDENTIALS_JSON: ${{ secrets.GOOGLE_CREDENTIALS_JSON }}
+          GOOGLE_TOKEN_JSON: ${{ secrets.GOOGLE_TOKEN_JSON }}
+          DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
+        run: |
+          if [ "$DRY_RUN" = "true" ]; then
+            python3 scripts/rollover_calendar.py --dry-run
+          else
+            python3 scripts/rollover_calendar.py
+          fi

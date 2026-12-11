@@ -90,20 +90,40 @@ A browser window will open asking for permission. Once granted, tokens are safel
 
 ---
 
-## 5. Verification & Testing
-Run all automated tests across the calendar engine and Google API client:
+## 5. Autonomous Daily Rollover & Backlog Shifter
+`scripts/rollover_calendar.py` keeps the primary `All` (`umutocgdr@gmail.com`) calendar clean every morning:
+
+1. **Past `FREQ=DAILY` Cleanup:** Deletes uncompleted single instances of true daily (`FREQ=DAILY`) events from previous days (including multi-day offline gaps), strictly one occurrence at a time — never touching recurring masters, weekday (`MO-FR`), weekly, monthly, or yearly series.
+2. **Unfinished Task Rollover:** Moves leftover non-recurring timed events from previous days onto today (preserving time of day and duration).
+3. **00:00–09:00 Backlog Shift (+6 Days):** Shifts non-recurring timed events starting between `00:00` and `09:00` on today's schedule forward by 6 days.
+
+### Preview (Dry Run) & Live Execution
 ```bash
+python3 scripts/rollover_calendar.py --dry-run
+python3 scripts/rollover_calendar.py
+```
+
+### Dual Scheduling (Cloud + macOS)
+- **GitHub Actions (`.github/workflows/daily-rollover.yml`):** Runs daily at `06:00 UTC` (`09:00 Europe/Istanbul`), even when your Mac is powered off. Requires `GOOGLE_CREDENTIALS_JSON` and `GOOGLE_TOKEN_JSON` repository secrets.
+- **macOS LaunchAgent (`scripts/install_launchd.sh`):** Runs on boot/login (`RunAtLoad`) and daily at `09:05` local time as a local backup.
+
+---
+
+## 6. Verification & Testing
+Run all automated tests across the calendar engine, rollover logic, and Google API client:
+```bash
+python3 -m py_compile src/*.py scripts/*.py tests/*.py
 python3 -m unittest discover -s tests
 ```
 Output:
 ```text
-Ran 8 tests in 0.002s
+Ran 12 tests in 0.004s
 OK
 ```
 
 ---
 
-## 6. Attribution & Legal
+## 7. Attribution & Legal
 Created by **[11Hopem](https://11hopem.com)**.  
 Copyright (c) 2026 11Hopem. All rights reserved.  
 Licensed under the 11Hopem Proprietary License.

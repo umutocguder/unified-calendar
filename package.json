@@ -7,6 +7,8 @@
   "homepage": "https://11hopem.com",
   "scripts": {
     "sync": "python3 scripts/sync_calendars.py",
+    "rollover": "python3 scripts/rollover_calendar.py",
+    "rollover:dry": "python3 scripts/rollover_calendar.py --dry-run",
     "test": "python3 -m unittest discover -s tests",
     "lint": "python3 -m py_compile src/*.py scripts/*.py tests/*.py"
   }

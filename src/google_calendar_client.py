@@ -11,8 +11,10 @@ try:
     from google_auth_oauthlib.flow import InstalledAppFlow
     from google.auth.transport.requests import Request
     from googleapiclient.discovery import build
+    from googleapiclient.errors import HttpError
     GOOGLE_API_AVAILABLE = True
 except ImportError:
+    HttpError = Exception
     GOOGLE_API_AVAILABLE = False
 
 from src.calendar_aggregator import CalendarEvent
@@ -74,7 +76,7 @@ class GoogleCalendarClient:
                 self.token_path.write_text(creds.to_json(), encoding="utf-8")
 
         self.creds = creds
-        if self.creds:
+        if self.creds and self.creds.valid:
             self.service = build("calendar", "v3", credentials=self.creds)
             return True
         return False
@@ -146,3 +148,104 @@ class GoogleCalendarClient:
             standardized_events.append(event)
 
         return standardized_events
+
+    def _ensure_service(self) -> Any:
+        """Ensure an authenticated Google Calendar API service handle is ready."""
+        if not self.service:
+            if not self.authenticate(interactive=False):
+                raise RuntimeError("Google Calendar client is not authenticated.")
+        return self.service
+
+    def list_raw_events(
+        self,
+        calendar_id: str,
+        time_min: datetime.datetime,
+        time_max: datetime.datetime,
+        single_events: bool = True,
+        page_size: int = 250,
+    ) -> List[Dict[str, Any]]:
+        """List all raw Google Calendar API event objects across pages."""
+        service = self._ensure_service()
+        items: List[Dict[str, Any]] = []
+        page_token: Optional[str] = None
+
+        while True:
+            kwargs: Dict[str, Any] = {
+                "calendarId": calendar_id,
+                "timeMin": time_min.isoformat(),
+                "timeMax": time_max.isoformat(),
+                "singleEvents": single_events,
+                "maxResults": page_size,
+            }
+            if single_events:
+                kwargs["orderBy"] = "startTime"
+            if page_token:
+                kwargs["pageToken"] = page_token
+
+            response = service.events().list(**kwargs).execute()
+            items.extend(response.get("items", []))
+            page_token = response.get("nextPageToken")
+            if not page_token:
+                break
+
+        return items
+
+    def get_event(self, calendar_id: str, event_id: str) -> Dict[str, Any]:
+        """Fetch a single Google Calendar event (or recurring master) by ID."""
+        service = self._ensure_service()
+        return service.events().get(calendarId=calendar_id, eventId=event_id).execute()
+
+    def patch_event_times(
+        self,
+        calendar_id: str,
+        event_id: str,
+        start_payload: Dict[str, Any],
+        end_payload: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        """Update start and end timestamps of a single event without notifying attendees."""
+        service = self._ensure_service()
+        return (
+            service.events()
+            .patch(
+                calendarId=calendar_id,
+                eventId=event_id,
+                body={"start": start_payload, "end": end_payload},
+                sendUpdates="none",
+            )
+            .execute()
+        )
+
+    def delete_single_recurring_instance(
+        self,
+        calendar_id: str,
+        instance_event: Dict[str, Any],
+    ) -> bool:
+        """
+        Safely cancel ONLY one occurrence of a recurring series.
+
+        Refuses to proceed if the payload looks like a recurring master or non-recurring event.
+        Returns True if deleted, False if already absent (404/410).
+        """
+        event_id = instance_event.get("id")
+        recurring_id = instance_event.get("recurringEventId")
+
+        if not recurring_id:
+            raise ValueError(f"Refusing to delete event {event_id!r}: missing recurringEventId.")
+        if not event_id or event_id == recurring_id:
+            raise ValueError(f"Refusing to delete master recurring event {event_id!r}.")
+        if "recurrence" in instance_event:
+            raise ValueError(f"Refusing to delete event {event_id!r}: contains recurrence rules (master event).")
+
+        service = self._ensure_service()
+        try:
+            service.events().delete(
+                calendarId=calendar_id,
+                eventId=event_id,
+                sendUpdates="none",
+            ).execute()
+            return True
+        except HttpError as exc:
+            status = getattr(getattr(exc, "resp", None), "status", None)
+            if status in (404, 410):
+                return False
+            raise
