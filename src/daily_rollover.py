@@ -3,9 +3,10 @@
 # Licensed under the 11Hopem Proprietary License.
 
 import datetime
+import re
 import time
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Protocol, Tuple
+from typing import Any, Dict, List, Optional, Protocol, Set, Tuple
 from zoneinfo import ZoneInfo
 
 from src.telemetry import TelemetryLogger
@@ -14,9 +15,31 @@ DEFAULT_CALENDAR_ID = "umutocgdr@gmail.com"
 DEFAULT_TIMEZONE = "Europe/Istanbul"
 DEFAULT_MIN_LOOKBACK_DATE = datetime.date(2026, 11, 1)
 DEFAULT_LOOKBACK_DAYS = 60
+FUTURE_ROUTINE_LOOKAHEAD_DAYS = 8
 SLEEP_WINDOW_END_HOUR = 9
 SLEEP_SHIFT_DAYS = 6
 ALL_WEEKDAYS = {"MO", "TU", "WE", "TH", "FR", "SA", "SU"}
+WEEKDAY_CODE_TO_INT = {
+    "MO": 0,
+    "TU": 1,
+    "WE": 2,
+    "TH": 3,
+    "FR": 4,
+    "SA": 5,
+    "SU": 6,
+}
+
+SPORT_PRIMARY_REGEX = re.compile(
+    r"\b("
+    r"spor|sport|sports|gym|fitness|koşu|kosu|yüzme|yuzme|swim|swimming|"
+    r"mobility|workout|antrenman|egzersiz|pilates|kardiyo|cardio|"
+    r"ağırlık|agirlik|basket|basketbol|futbol|tenis|halı\s*saha|hali\s*saha|"
+    r"running|stretching|soğuma|soguma"
+    r")\b"
+)
+SPORT_WARMUP_REGEX = re.compile(r"\b(ısınma|isinma)\b")
+SPORT_WORKOUT_MODIFIER_REGEX = re.compile(r"\b(soğuma|soguma|push|pull|legs|shower\s*bag)\b")
+SPORT_LOCATION_REGEX = re.compile(r"\b(spor|gym|fitness|havuz|yüzme|yuzme|pilates)\b")
 
 
 class CalendarBackend(Protocol):
@@ -45,6 +68,12 @@ class CalendarBackend(Protocol):
         self,
         calendar_id: str,
         instance_event: Dict[str, Any],
+    ) -> bool: ...
+
+    def delete_single_non_recurring_event(
+        self,
+        calendar_id: str,
+        single_event: Dict[str, Any],
     ) -> bool: ...
 
 
@@ -78,9 +107,11 @@ class RolloverReport:
     calendar_id: str
     dry_run: bool
     deleted_daily_instances: List[RolloverAction] = field(default_factory=list)
+    deleted_sport_events: List[RolloverAction] = field(default_factory=list)
     rolled_to_today: List[RolloverAction] = field(default_factory=list)
     shifted_morning_to_plus_6: List[RolloverAction] = field(default_factory=list)
     skipped_non_daily_recurring: int = 0
+    skipped_next_day_routine: int = 0
     skipped_all_day: int = 0
     skipped_non_default_type: int = 0
     errors: List[Dict[str, str]] = field(default_factory=list)
@@ -93,28 +124,68 @@ class RolloverReport:
             "dry_run": self.dry_run,
             "counts": {
                 "deleted_daily_instances": len(self.deleted_daily_instances),
+                "deleted_sport_events": len(self.deleted_sport_events),
                 "rolled_to_today": len(self.rolled_to_today),
                 "shifted_morning_to_plus_6": len(self.shifted_morning_to_plus_6),
                 "skipped_non_daily_recurring": self.skipped_non_daily_recurring,
+                "skipped_next_day_routine": self.skipped_next_day_routine,
                 "skipped_all_day": self.skipped_all_day,
                 "skipped_non_default_type": self.skipped_non_default_type,
                 "errors": len(self.errors),
             },
             "deleted_daily_instances": [a.to_dict() for a in self.deleted_daily_instances],
+            "deleted_sport_events": [a.to_dict() for a in self.deleted_sport_events],
             "rolled_to_today": [a.to_dict() for a in self.rolled_to_today],
             "shifted_morning_to_plus_6": [a.to_dict() for a in self.shifted_morning_to_plus_6],
             "errors": self.errors,
         }
 
 
-def is_true_daily_recurrence(recurrence: Optional[List[str]]) -> bool:
-    """
-    Return True only when the event repeats every single day (FREQ=DAILY, INTERVAL=1).
+def normalize_text_tr(value: Optional[str]) -> str:
+    """Lowercase text with Turkish dotted/dotless I normalization and collapsed whitespace."""
+    if not value:
+        return ""
+    lowered = value.replace("İ", "i").replace("I", "ı").lower()
+    return " ".join(lowered.split())
 
-    Weekday-only (FREQ=WEEKLY;BYDAY=MO..FR), weekly, monthly, and yearly rules return False.
+
+def is_sport_event(event: Dict[str, Any]) -> bool:
     """
-    if not recurrence:
+    Detect whether an event is sport/fitness related from its summary, location, or description.
+
+    Avoids false positives on home-heating checklists (e.g. 'ısınma' without workout terms)
+    and software git terms ('git push' / 'pull request').
+    """
+    location_text = normalize_text_tr(event.get("location"))
+    if location_text and SPORT_LOCATION_REGEX.search(location_text):
+        return True
+
+    combined = " ".join(
+        part
+        for part in (
+            normalize_text_tr(event.get("summary")),
+            normalize_text_tr(event.get("description")),
+            location_text,
+        )
+        if part
+    )
+    if not combined:
         return False
+
+    if SPORT_PRIMARY_REGEX.search(combined):
+        return True
+
+    if SPORT_WARMUP_REGEX.search(combined) and SPORT_WORKOUT_MODIFIER_REGEX.search(combined):
+        return True
+
+    return False
+
+
+def _parse_rrule_parts(recurrence: Optional[List[str]]) -> List[Dict[str, str]]:
+    """Extract key/value dictionaries from RRULE lines in a Google recurrence list."""
+    rules: List[Dict[str, str]] = []
+    if not recurrence:
+        return rules
 
     for line in recurrence:
         upper = line.strip().upper()
@@ -130,13 +201,23 @@ def is_true_daily_recurrence(recurrence: Optional[List[str]]) -> bool:
             if "=" in token:
                 key, val = token.split("=", 1)
                 parts[key.strip()] = val.strip()
+        if parts:
+            rules.append(parts)
+    return rules
 
+
+def is_true_daily_recurrence(recurrence: Optional[List[str]]) -> bool:
+    """
+    Return True only when the event repeats every single day (FREQ=DAILY, INTERVAL=1).
+
+    Weekday-only (FREQ=WEEKLY;BYDAY=MO..FR), weekly, monthly, and yearly rules return False.
+    """
+    for parts in _parse_rrule_parts(recurrence):
         if parts.get("FREQ") != "DAILY":
             continue
 
-        interval_str = parts.get("INTERVAL", "1")
         try:
-            interval = int(interval_str)
+            interval = int(parts.get("INTERVAL", "1"))
         except ValueError:
             continue
         if interval != 1:
@@ -162,6 +243,118 @@ def parse_google_datetime(value: str, tz: ZoneInfo) -> datetime.datetime:
     if dt.tzinfo is None:
         return dt.replace(tzinfo=tz)
     return dt.astimezone(tz)
+
+
+def _event_start_date(event: Dict[str, Any], tz: ZoneInfo) -> Optional[datetime.date]:
+    start_info = event.get("start", {})
+    if "dateTime" in start_info:
+        return parse_google_datetime(start_info["dateTime"], tz).date()
+    if "date" in start_info:
+        return datetime.date.fromisoformat(start_info["date"])
+    return None
+
+
+def _parse_until_date(until_raw: str, tz: ZoneInfo) -> Optional[datetime.date]:
+    clean = until_raw.strip().upper()
+    try:
+        if clean.endswith("Z") and "T" in clean:
+            dt = datetime.datetime.strptime(clean, "%Y%m%dT%H%M%SZ").replace(
+                tzinfo=datetime.timezone.utc
+            )
+            return dt.astimezone(tz).date()
+        if "T" in clean:
+            dt = datetime.datetime.strptime(clean, "%Y%m%dT%H%M%S").replace(tzinfo=tz)
+            return dt.date()
+        return datetime.datetime.strptime(clean, "%Y%m%d").date()
+    except ValueError:
+        return None
+
+
+def master_occurs_on_date(
+    master_event: Dict[str, Any],
+    target_date: datetime.date,
+    tz: ZoneInfo,
+) -> bool:
+    """Evaluate whether a recurring master's RRULE generates an occurrence on target_date."""
+    master_start_date = _event_start_date(master_event, tz)
+    if master_start_date is not None and target_date < master_start_date:
+        return False
+
+    rules = _parse_rrule_parts(master_event.get("recurrence"))
+    if not rules:
+        return False
+
+    for parts in rules:
+        until_raw = parts.get("UNTIL")
+        if until_raw:
+            until_date = _parse_until_date(until_raw, tz)
+            if until_date is not None and target_date > until_date:
+                continue
+
+        try:
+            interval = int(parts.get("INTERVAL", "1"))
+        except ValueError:
+            continue
+        if interval < 1:
+            continue
+
+        freq = parts.get("FREQ")
+        if freq == "DAILY":
+            if master_start_date is not None and interval > 1:
+                if (target_date - master_start_date).days % interval != 0:
+                    continue
+            byday = parts.get("BYDAY")
+            if byday:
+                allowed = {
+                    WEEKDAY_CODE_TO_INT[d.strip()]
+                    for d in byday.split(",")
+                    if d.strip() in WEEKDAY_CODE_TO_INT
+                }
+                if target_date.weekday() not in allowed:
+                    continue
+            return True
+
+        if freq == "WEEKLY":
+            if interval != 1:
+                if master_start_date is None:
+                    continue
+                delta_weeks = (target_date - master_start_date).days // 7
+                if delta_weeks % interval != 0:
+                    continue
+            byday = parts.get("BYDAY")
+            if byday:
+                allowed = {
+                    WEEKDAY_CODE_TO_INT[d.strip()]
+                    for d in byday.split(",")
+                    if d.strip() in WEEKDAY_CODE_TO_INT
+                }
+            elif master_start_date is not None:
+                allowed = {master_start_date.weekday()}
+            else:
+                continue
+            if target_date.weekday() in allowed:
+                return True
+
+        if freq == "MONTHLY" and interval == 1:
+            bymonthday = parts.get("BYMONTHDAY")
+            if bymonthday:
+                try:
+                    days = {int(d.strip()) for d in bymonthday.split(",") if d.strip()}
+                except ValueError:
+                    continue
+                if target_date.day in days:
+                    return True
+            elif master_start_date is not None and target_date.day == master_start_date.day:
+                return True
+
+        if freq == "YEARLY" and interval == 1 and master_start_date is not None:
+            if (target_date.month, target_date.day) == (
+                master_start_date.month,
+                master_start_date.day,
+            ):
+                return True
+
+    return False
 
 
 def build_shifted_times(
@@ -196,10 +389,15 @@ def build_shifted_times(
 class DailyRolloverEngine:
     """
     Automates daily Google Calendar task hygiene for the primary 'All' calendar:
-      1. Deletes uncompleted past single instances of true daily (FREQ=DAILY) routines.
+      1. Deletes past sport-related events/occurrences without moving them to today.
+      2. Deletes uncompleted past single instances of true daily (FREQ=DAILY) routines.
          Never deletes recurring series masters or performs bulk deletions.
-      2. Moves leftover past non-recurring timed tasks to today (or today + 6 days if in 00:00-09:00).
-      3. Shifts today's non-recurring timed tasks starting in [00:00, 09:00) forward by 6 days.
+      3. Skips any past routine (even if dragged/detached) when that routine occurs on
+         the next day or today.
+      4. Moves remaining leftover past non-recurring timed tasks to today
+         (or today + 6 days if in 00:00-09:00).
+      5. Shifts today's non-recurring timed tasks starting in [00:00, 09:00) forward by 6 days
+         (unless they are moved/detached copies of a routine that occurs tomorrow).
     """
 
     def __init__(
@@ -230,21 +428,114 @@ class DailyRolloverEngine:
         if self.request_delay_seconds > 0:
             time.sleep(self.request_delay_seconds)
 
-    @staticmethod
-    def _event_start_date(event: Dict[str, Any], tz: ZoneInfo) -> Optional[datetime.date]:
+    def _build_routine_index(
+        self,
+        all_events: List[Dict[str, Any]],
+        report: RolloverReport,
+    ) -> Tuple[Dict[str, Set[datetime.date]], Dict[str, List[Dict[str, Any]]]]:
+        """
+        Index recurring instances and their master series by normalized summary.
+
+        This lets the engine recognize detached/dragged copies of recurring routines.
+        """
+        dates_by_summary: Dict[str, Set[datetime.date]] = {}
+        masters_by_summary: Dict[str, List[Dict[str, Any]]] = {}
+        seen_master_summary: Set[Tuple[str, str]] = set()
+
+        for event in all_events:
+            if event.get("status") == "cancelled":
+                continue
+            if event.get("eventType", "default") != "default":
+                continue
+            master_id = event.get("recurringEventId")
+            if not master_id:
+                continue
+
+            norm_summary = normalize_text_tr(event.get("summary"))
+            if not norm_summary:
+                continue
+
+            ev_date = _event_start_date(event, self.tz)
+            if ev_date is not None:
+                dates_by_summary.setdefault(norm_summary, set()).add(ev_date)
+
+            if (norm_summary, master_id) not in seen_master_summary:
+                seen_master_summary.add((norm_summary, master_id))
+                try:
+                    master = self._get_master_cached(master_id)
+                    masters_by_summary.setdefault(norm_summary, []).append(master)
+                except Exception as exc:
+                    report.errors.append(
+                        {
+                            "event_id": master_id,
+                            "summary": event.get("summary", "Untitled Event"),
+                            "error": str(exc),
+                        }
+                    )
+
+        return dates_by_summary, masters_by_summary
+
+    def _routine_occurs_on_any_date(
+        self,
+        summary: str,
+        target_dates: List[datetime.date],
+        dates_by_summary: Dict[str, Set[datetime.date]],
+        masters_by_summary: Dict[str, List[Dict[str, Any]]],
+    ) -> bool:
+        """Return True if a routine matching summary recurs on any of target_dates."""
+        norm_summary = normalize_text_tr(summary)
+        if not norm_summary:
+            return False
+
+        known_dates = dates_by_summary.get(norm_summary, set())
+        for target_date in target_dates:
+            if target_date in known_dates:
+                return True
+
+        for master in masters_by_summary.get(norm_summary, []):
+            for target_date in target_dates:
+                if master_occurs_on_date(master, target_date, self.tz):
+                    return True
+
+        return False
+
+    def _delete_single_event_safely(
+        self,
+        event: Dict[str, Any],
+        action_name: str,
+        report: RolloverReport,
+        target_list: List[RolloverAction],
+    ) -> None:
+        event_id = event["id"]
+        summary = event.get("summary", "Untitled Event")
         start_info = event.get("start", {})
-        if "dateTime" in start_info:
-            return parse_google_datetime(start_info["dateTime"], tz).date()
-        if "date" in start_info:
-            return datetime.date.fromisoformat(start_info["date"])
-        return None
+        old_start_str = start_info.get("dateTime") or start_info.get("date", "")
+        recurring_master_id = event.get("recurringEventId")
+
+        try:
+            if recurring_master_id:
+                self.backend.delete_single_recurring_instance(self.calendar_id, event)
+            else:
+                self.backend.delete_single_non_recurring_event(self.calendar_id, event)
+            self._pause_between_writes()
+            target_list.append(
+                RolloverAction(
+                    action=action_name,
+                    event_id=event_id,
+                    summary=summary,
+                    old_start=old_start_str,
+                    recurring_master_id=recurring_master_id,
+                )
+            )
+        except Exception as exc:
+            report.errors.append({"event_id": event_id, "summary": summary, "error": str(exc)})
 
     def run(
         self,
         today: Optional[datetime.date] = None,
         dry_run: bool = False,
     ) -> RolloverReport:
-        """Execute past cleanup, past rollover, and today's 00:00-09:00 shift."""
+        """Execute past cleanup, sport cleanup, past rollover, and today's 00:00-09:00 shift."""
         today_date = today or datetime.datetime.now(self.tz).date()
         lookback_start = max(
             self.min_lookback_date,
@@ -254,6 +545,7 @@ class DailyRolloverEngine:
         past_start_dt = datetime.datetime.combine(lookback_start, datetime.time.min, tzinfo=self.tz)
         today_start_dt = datetime.datetime.combine(today_date, datetime.time.min, tzinfo=self.tz)
         tomorrow_start_dt = today_start_dt + datetime.timedelta(days=1)
+        future_lookahead_dt = today_start_dt + datetime.timedelta(days=FUTURE_ROUTINE_LOOKAHEAD_DAYS)
 
         report = RolloverReport(
             run_date=today_date.isoformat(),
@@ -274,8 +566,19 @@ class DailyRolloverEngine:
             time_max=tomorrow_start_dt,
             single_events=True,
         )
+        upcoming_raw = self.backend.list_raw_events(
+            calendar_id=self.calendar_id,
+            time_min=tomorrow_start_dt,
+            time_max=future_lookahead_dt,
+            single_events=True,
+        )
 
-        seen_past_ids = set()
+        dates_by_summary, masters_by_summary = self._build_routine_index(
+            past_raw + today_raw + upcoming_raw,
+            report,
+        )
+
+        seen_past_ids: Set[str] = set()
         for event in past_raw:
             event_id = event.get("id", "")
             if not event_id or event_id in seen_past_ids:
@@ -288,13 +591,21 @@ class DailyRolloverEngine:
                 report.skipped_non_default_type += 1
                 continue
 
-            start_date = self._event_start_date(event, self.tz)
+            start_date = _event_start_date(event, self.tz)
             if start_date is None or not (lookback_start <= start_date < today_date):
                 continue
 
-            self._process_past_event(event, start_date, today_date, dry_run, report)
+            self._process_past_event(
+                event=event,
+                start_date=start_date,
+                today_date=today_date,
+                dry_run=dry_run,
+                report=report,
+                dates_by_summary=dates_by_summary,
+                masters_by_summary=masters_by_summary,
+            )
 
-        seen_today_ids = set()
+        seen_today_ids: Set[str] = set()
         for event in today_raw:
             event_id = event.get("id", "")
             if not event_id or event_id in seen_today_ids:
@@ -307,11 +618,18 @@ class DailyRolloverEngine:
                 report.skipped_non_default_type += 1
                 continue
 
-            start_date = self._event_start_date(event, self.tz)
+            start_date = _event_start_date(event, self.tz)
             if start_date != today_date:
                 continue
 
-            self._process_today_event(event, dry_run, report)
+            self._process_today_event(
+                event=event,
+                today_date=today_date,
+                dry_run=dry_run,
+                report=report,
+                dates_by_summary=dates_by_summary,
+                masters_by_summary=masters_by_summary,
+            )
 
         self.telemetry.telemetry(
             "daily_rollover_completed",
@@ -326,12 +644,37 @@ class DailyRolloverEngine:
         today_date: datetime.date,
         dry_run: bool,
         report: RolloverReport,
+        dates_by_summary: Dict[str, Set[datetime.date]],
+        masters_by_summary: Dict[str, List[Dict[str, Any]]],
     ) -> None:
         event_id = event["id"]
         summary = event.get("summary", "Untitled Event")
         start_info = event.get("start", {})
         old_start_str = start_info.get("dateTime") or start_info.get("date", "")
         recurring_master_id = event.get("recurringEventId")
+        is_timed = "dateTime" in start_info
+
+        # Rule: delete past sport-related events/instances instead of carrying them over.
+        # Guard: skip unscheduled single All-Day items unless recurring (avoids holiday titles).
+        if is_sport_event(event) and (is_timed or recurring_master_id):
+            if dry_run:
+                report.deleted_sport_events.append(
+                    RolloverAction(
+                        action="delete_sport_event",
+                        event_id=event_id,
+                        summary=summary,
+                        old_start=old_start_str,
+                        recurring_master_id=recurring_master_id,
+                    )
+                )
+            else:
+                self._delete_single_event_safely(
+                    event=event,
+                    action_name="delete_sport_event",
+                    report=report,
+                    target_list=report.deleted_sport_events,
+                )
+            return
 
         if recurring_master_id:
             try:
@@ -345,10 +688,7 @@ class DailyRolloverEngine:
                 report.skipped_non_daily_recurring += 1
                 return
 
-            try:
-                if not dry_run:
-                    self.backend.delete_single_recurring_instance(self.calendar_id, event)
-                    self._pause_between_writes()
+            if dry_run:
                 report.deleted_daily_instances.append(
                     RolloverAction(
                         action="delete_daily_instance",
@@ -358,12 +698,30 @@ class DailyRolloverEngine:
                         recurring_master_id=recurring_master_id,
                     )
                 )
-            except Exception as exc:
-                report.errors.append({"event_id": event_id, "summary": summary, "error": str(exc)})
+            else:
+                self._delete_single_event_safely(
+                    event=event,
+                    action_name="delete_daily_instance",
+                    report=report,
+                    target_list=report.deleted_daily_instances,
+                )
             return
 
-        if "dateTime" not in start_info:
+        if not is_timed:
             report.skipped_all_day += 1
+            return
+
+        # Rule: even if dragged/detached into a standalone event, do not carry forward
+        # a routine that also occurs on the next day (or today).
+        next_day = start_date + datetime.timedelta(days=1)
+        check_dates = [next_day] if next_day == today_date else [next_day, today_date]
+        if self._routine_occurs_on_any_date(
+            summary=summary,
+            target_dates=check_dates,
+            dates_by_summary=dates_by_summary,
+            masters_by_summary=masters_by_summary,
+        ):
+            report.skipped_next_day_routine += 1
             return
 
         start_dt = parse_google_datetime(start_info["dateTime"], self.tz)
@@ -394,8 +752,11 @@ class DailyRolloverEngine:
     def _process_today_event(
         self,
         event: Dict[str, Any],
+        today_date: datetime.date,
         dry_run: bool,
         report: RolloverReport,
+        dates_by_summary: Dict[str, Set[datetime.date]],
+        masters_by_summary: Dict[str, List[Dict[str, Any]]],
     ) -> None:
         event_id = event["id"]
         summary = event.get("summary", "Untitled Event")
@@ -409,6 +770,16 @@ class DailyRolloverEngine:
 
         start_dt = parse_google_datetime(start_info["dateTime"], self.tz)
         if not (0 <= start_dt.hour < SLEEP_WINDOW_END_HOUR):
+            return
+
+        tomorrow = today_date + datetime.timedelta(days=1)
+        if self._routine_occurs_on_any_date(
+            summary=summary,
+            target_dates=[tomorrow],
+            dates_by_summary=dates_by_summary,
+            masters_by_summary=masters_by_summary,
+        ):
+            report.skipped_next_day_routine += 1
             return
 
         new_start, new_end = build_shifted_times(event, SLEEP_SHIFT_DAYS, self.tz)

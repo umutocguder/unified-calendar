@@ -249,3 +249,39 @@ class GoogleCalendarClient:
             if status in (404, 410):
                 return False
             raise
+
+    def delete_single_non_recurring_event(
+        self,
+        calendar_id: str,
+        single_event: Dict[str, Any],
+    ) -> bool:
+        """
+        Safely delete ONLY a single non-recurring event (never a recurring master or instance).
+
+        Returns True if deleted, False if already absent (404/410).
+        """
+        event_id = single_event.get("id")
+        if not event_id:
+            raise ValueError("Refusing to delete event without an id.")
+        if single_event.get("recurringEventId"):
+            raise ValueError(
+                f"Refusing to delete recurring instance {event_id!r} via non-recurring delete."
+            )
+        if "recurrence" in single_event:
+            raise ValueError(
+                f"Refusing to delete master recurring event {event_id!r}."
+            )
+
+        service = self._ensure_service()
+        try:
+            service.events().delete(
+                calendarId=calendar_id,
+                eventId=event_id,
+                sendUpdates="none",
+            ).execute()
+            return True
+        except HttpError as exc:
+            status = getattr(getattr(exc, "resp", None), "status", None)
+            if status in (404, 410):
+                return False
+            raise
