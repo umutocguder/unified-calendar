@@ -13,8 +13,8 @@ from src.telemetry import TelemetryLogger
 
 DEFAULT_CALENDAR_ID = "umutocgdr@gmail.com"
 DEFAULT_TIMEZONE = "Europe/Istanbul"
-DEFAULT_MIN_LOOKBACK_DATE = datetime.date(2026, 11, 1)
-DEFAULT_LOOKBACK_DAYS = 60
+DEFAULT_MIN_LOOKBACK_DATE = datetime.date(2026, 1, 1)
+DEFAULT_LOOKBACK_DAYS = 120
 FUTURE_ROUTINE_LOOKAHEAD_DAYS = 8
 SLEEP_WINDOW_END_HOUR = 9
 SLEEP_SHIFT_DAYS = 6
@@ -108,9 +108,9 @@ class RolloverReport:
     dry_run: bool
     deleted_daily_instances: List[RolloverAction] = field(default_factory=list)
     deleted_sport_events: List[RolloverAction] = field(default_factory=list)
+    deleted_redundant_routines: List[RolloverAction] = field(default_factory=list)
     rolled_to_today: List[RolloverAction] = field(default_factory=list)
     shifted_morning_to_plus_6: List[RolloverAction] = field(default_factory=list)
-    skipped_non_daily_recurring: int = 0
     skipped_next_day_routine: int = 0
     skipped_all_day: int = 0
     skipped_non_default_type: int = 0
@@ -125,9 +125,9 @@ class RolloverReport:
             "counts": {
                 "deleted_daily_instances": len(self.deleted_daily_instances),
                 "deleted_sport_events": len(self.deleted_sport_events),
+                "deleted_redundant_routines": len(self.deleted_redundant_routines),
                 "rolled_to_today": len(self.rolled_to_today),
                 "shifted_morning_to_plus_6": len(self.shifted_morning_to_plus_6),
-                "skipped_non_daily_recurring": self.skipped_non_daily_recurring,
                 "skipped_next_day_routine": self.skipped_next_day_routine,
                 "skipped_all_day": self.skipped_all_day,
                 "skipped_non_default_type": self.skipped_non_default_type,
@@ -135,6 +135,7 @@ class RolloverReport:
             },
             "deleted_daily_instances": [a.to_dict() for a in self.deleted_daily_instances],
             "deleted_sport_events": [a.to_dict() for a in self.deleted_sport_events],
+            "deleted_redundant_routines": [a.to_dict() for a in self.deleted_redundant_routines],
             "rolled_to_today": [a.to_dict() for a in self.rolled_to_today],
             "shifted_morning_to_plus_6": [a.to_dict() for a in self.shifted_morning_to_plus_6],
             "errors": self.errors,
@@ -362,9 +363,23 @@ def build_shifted_times(
     days_delta: int,
     tz: ZoneInfo,
 ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
-    """Shift a timed Google Calendar event by an exact number of calendar days."""
+    """Shift a timed or all-day Google Calendar event by an exact number of calendar days."""
     start_info = event["start"]
     end_info = event.get("end", {})
+
+    if "dateTime" not in start_info:
+        start_date = datetime.date.fromisoformat(start_info["date"])
+        if "date" in end_info:
+            end_date = datetime.date.fromisoformat(end_info["date"])
+            duration_days = max(1, (end_date - start_date).days)
+        else:
+            duration_days = 1
+        new_start_date = start_date + datetime.timedelta(days=days_delta)
+        new_end_date = new_start_date + datetime.timedelta(days=duration_days)
+        return (
+            {"date": new_start_date.isoformat()},
+            {"date": new_end_date.isoformat()},
+        )
 
     start_dt = parse_google_datetime(start_info["dateTime"], tz)
     if "dateTime" in end_info:
@@ -388,14 +403,15 @@ def build_shifted_times(
 
 class DailyRolloverEngine:
     """
-    Automates daily Google Calendar task hygiene for the primary 'All' calendar:
-      1. Deletes past sport-related events/occurrences without moving them to today.
+    Automates daily Google Calendar task hygiene for the primary 'All' calendar so zero
+    default events ever remain in the past:
+      1. Deletes past sport-related events/occurrences without carrying them over.
       2. Deletes uncompleted past single instances of true daily (FREQ=DAILY) routines.
          Never deletes recurring series masters or performs bulk deletions.
-      3. Skips any past routine (even if dragged/detached) when that routine occurs on
-         the next day or today.
-      4. Moves remaining leftover past non-recurring timed tasks to today
-         (or today + 6 days if in 00:00-09:00).
+      3. Deletes past occurrences (or moved/detached copies) of any routine that already
+         occurs on the next day or today, preventing duplicates on today while keeping the past empty.
+      4. Moves all other past events (single, non-daily recurring occurrences such as weekly/monthly,
+         all-day tasks, or ambiguous events) to today (or today + 6 days if timed in 00:00-09:00).
       5. Shifts today's non-recurring timed tasks starting in [00:00, 09:00) forward by 6 days
          (unless they are moved/detached copies of a routine that occurs tomorrow).
     """
@@ -432,13 +448,13 @@ class DailyRolloverEngine:
         self,
         all_events: List[Dict[str, Any]],
         report: RolloverReport,
-    ) -> Tuple[Dict[str, Set[datetime.date]], Dict[str, List[Dict[str, Any]]]]:
+    ) -> Tuple[Dict[Tuple[str, datetime.date], Set[str]], Dict[str, List[Dict[str, Any]]]]:
         """
         Index recurring instances and their master series by normalized summary.
 
         This lets the engine recognize detached/dragged copies of recurring routines.
         """
-        dates_by_summary: Dict[str, Set[datetime.date]] = {}
+        instances_by_summary_date: Dict[Tuple[str, datetime.date], Set[str]] = {}
         masters_by_summary: Dict[str, List[Dict[str, Any]]] = {}
         seen_master_summary: Set[Tuple[str, str]] = set()
 
@@ -456,8 +472,9 @@ class DailyRolloverEngine:
                 continue
 
             ev_date = _event_start_date(event, self.tz)
-            if ev_date is not None:
-                dates_by_summary.setdefault(norm_summary, set()).add(ev_date)
+            ev_id = event.get("id")
+            if ev_date is not None and ev_id:
+                instances_by_summary_date.setdefault((norm_summary, ev_date), set()).add(ev_id)
 
             if (norm_summary, master_id) not in seen_master_summary:
                 seen_master_summary.add((norm_summary, master_id))
@@ -473,27 +490,31 @@ class DailyRolloverEngine:
                         }
                     )
 
-        return dates_by_summary, masters_by_summary
+        return instances_by_summary_date, masters_by_summary
 
     def _routine_occurs_on_any_date(
         self,
         summary: str,
         target_dates: List[datetime.date],
-        dates_by_summary: Dict[str, Set[datetime.date]],
+        instances_by_summary_date: Dict[Tuple[str, datetime.date], Set[str]],
         masters_by_summary: Dict[str, List[Dict[str, Any]]],
+        exclude_event_id: Optional[str] = None,
+        original_start_date: Optional[datetime.date] = None,
     ) -> bool:
-        """Return True if a routine matching summary recurs on any of target_dates."""
+        """Return True if a routine matching summary has another occurrence on any target_date."""
         norm_summary = normalize_text_tr(summary)
         if not norm_summary:
             return False
 
-        known_dates = dates_by_summary.get(norm_summary, set())
         for target_date in target_dates:
-            if target_date in known_dates:
+            other_ids = instances_by_summary_date.get((norm_summary, target_date), set())
+            if any(eid != exclude_event_id for eid in other_ids):
                 return True
 
         for master in masters_by_summary.get(norm_summary, []):
             for target_date in target_dates:
+                if original_start_date is not None and target_date == original_start_date:
+                    continue
                 if master_occurs_on_date(master, target_date, self.tz):
                     return True
 
@@ -601,7 +622,7 @@ class DailyRolloverEngine:
                 today_date=today_date,
                 dry_run=dry_run,
                 report=report,
-                dates_by_summary=dates_by_summary,
+                instances_by_summary_date=dates_by_summary,
                 masters_by_summary=masters_by_summary,
             )
 
@@ -627,7 +648,7 @@ class DailyRolloverEngine:
                 today_date=today_date,
                 dry_run=dry_run,
                 report=report,
-                dates_by_summary=dates_by_summary,
+                instances_by_summary_date=dates_by_summary,
                 masters_by_summary=masters_by_summary,
             )
 
@@ -637,6 +658,33 @@ class DailyRolloverEngine:
         )
         return report
 
+    def _record_or_delete(
+        self,
+        event: Dict[str, Any],
+        action_name: str,
+        dry_run: bool,
+        report: RolloverReport,
+        target_list: List[RolloverAction],
+    ) -> None:
+        if dry_run:
+            start_info = event.get("start", {})
+            target_list.append(
+                RolloverAction(
+                    action=action_name,
+                    event_id=event["id"],
+                    summary=event.get("summary", "Untitled Event"),
+                    old_start=start_info.get("dateTime") or start_info.get("date", ""),
+                    recurring_master_id=event.get("recurringEventId"),
+                )
+            )
+            return
+        self._delete_single_event_safely(
+            event=event,
+            action_name=action_name,
+            report=report,
+            target_list=target_list,
+        )
+
     def _process_past_event(
         self,
         event: Dict[str, Any],
@@ -644,7 +692,7 @@ class DailyRolloverEngine:
         today_date: datetime.date,
         dry_run: bool,
         report: RolloverReport,
-        dates_by_summary: Dict[str, Set[datetime.date]],
+        instances_by_summary_date: Dict[Tuple[str, datetime.date], Set[str]],
         masters_by_summary: Dict[str, List[Dict[str, Any]]],
     ) -> None:
         event_id = event["id"]
@@ -654,79 +702,88 @@ class DailyRolloverEngine:
         recurring_master_id = event.get("recurringEventId")
         is_timed = "dateTime" in start_info
 
-        # Rule: delete past sport-related events/instances instead of carrying them over.
-        # Guard: skip unscheduled single All-Day items unless recurring (avoids holiday titles).
+        # 1. Past sport events/occurrences are deleted directly without carrying over.
         if is_sport_event(event) and (is_timed or recurring_master_id):
-            if dry_run:
-                report.deleted_sport_events.append(
-                    RolloverAction(
-                        action="delete_sport_event",
-                        event_id=event_id,
-                        summary=summary,
-                        old_start=old_start_str,
-                        recurring_master_id=recurring_master_id,
-                    )
-                )
-            else:
-                self._delete_single_event_safely(
-                    event=event,
-                    action_name="delete_sport_event",
-                    report=report,
-                    target_list=report.deleted_sport_events,
-                )
+            self._record_or_delete(
+                event=event,
+                action_name="delete_sport_event",
+                dry_run=dry_run,
+                report=report,
+                target_list=report.deleted_sport_events,
+            )
             return
+
+        next_day = start_date + datetime.timedelta(days=1)
+        check_dates = [next_day] if next_day == today_date else [next_day, today_date]
 
         if recurring_master_id:
             try:
                 master = self._get_master_cached(recurring_master_id)
                 is_daily = is_true_daily_recurrence(master.get("recurrence"))
-            except Exception as exc:
-                report.errors.append({"event_id": event_id, "summary": summary, "error": str(exc)})
-                return
+            except Exception:
+                # Uncertain/unreadable master: fall back to moving to today rather than leaving in past.
+                master = None
+                is_daily = False
 
-            if not is_daily:
-                report.skipped_non_daily_recurring += 1
-                return
-
-            if dry_run:
-                report.deleted_daily_instances.append(
-                    RolloverAction(
-                        action="delete_daily_instance",
-                        event_id=event_id,
-                        summary=summary,
-                        old_start=old_start_str,
-                        recurring_master_id=recurring_master_id,
-                    )
-                )
-            else:
-                self._delete_single_event_safely(
+            # 2. True daily routines: delete past uncompleted single instance.
+            if is_daily:
+                self._record_or_delete(
                     event=event,
                     action_name="delete_daily_instance",
+                    dry_run=dry_run,
                     report=report,
                     target_list=report.deleted_daily_instances,
                 )
-            return
+                return
 
-        if not is_timed:
-            report.skipped_all_day += 1
-            return
+            # 3. Non-daily routine that has another separate occurrence on next_day or today:
+            # delete the stale past instance so the past stays empty without duplicating today.
+            orig_info = event.get("originalStartTime") or {}
+            orig_date = _event_start_date({"start": orig_info}, self.tz) if orig_info else None
+            if master is not None and any(
+                (
+                    any(
+                        eid != event_id
+                        for eid in instances_by_summary_date.get((normalize_text_tr(summary), d), ())
+                    )
+                    or (orig_date != d and master_occurs_on_date(master, d, self.tz))
+                )
+                for d in check_dates
+            ):
+                self._record_or_delete(
+                    event=event,
+                    action_name="delete_redundant_routine",
+                    dry_run=dry_run,
+                    report=report,
+                    target_list=report.deleted_redundant_routines,
+                )
+                return
+        else:
+            # Detached/dragged copy of a routine that already occurs on next_day or today:
+            # delete the stale past copy so the past stays empty without duplicating today.
+            if self._routine_occurs_on_any_date(
+                summary=summary,
+                target_dates=check_dates,
+                instances_by_summary_date=instances_by_summary_date,
+                masters_by_summary=masters_by_summary,
+                exclude_event_id=event_id,
+            ):
+                self._record_or_delete(
+                    event=event,
+                    action_name="delete_redundant_routine",
+                    dry_run=dry_run,
+                    report=report,
+                    target_list=report.deleted_redundant_routines,
+                )
+                return
 
-        # Rule: even if dragged/detached into a standalone event, do not carry forward
-        # a routine that also occurs on the next day (or today).
-        next_day = start_date + datetime.timedelta(days=1)
-        check_dates = [next_day] if next_day == today_date else [next_day, today_date]
-        if self._routine_occurs_on_any_date(
-            summary=summary,
-            target_dates=check_dates,
-            dates_by_summary=dates_by_summary,
-            masters_by_summary=masters_by_summary,
-        ):
-            report.skipped_next_day_routine += 1
-            return
-
-        start_dt = parse_google_datetime(start_info["dateTime"], self.tz)
+        # 4. All remaining past events (non-daily recurring occurrences, single tasks,
+        # past all-day tasks, or ambiguous items) roll forward to today (or +6 days if 00:00-09:00).
         days_to_today = (today_date - start_date).days
-        is_morning_slot = start_dt.hour < SLEEP_WINDOW_END_HOUR
+        is_morning_slot = False
+        if is_timed:
+            start_dt = parse_google_datetime(start_info["dateTime"], self.tz)
+            is_morning_slot = start_dt.hour < SLEEP_WINDOW_END_HOUR
         total_shift = days_to_today + (SLEEP_SHIFT_DAYS if is_morning_slot else 0)
 
         new_start, new_end = build_shifted_times(event, total_shift, self.tz)
@@ -735,12 +792,14 @@ class DailyRolloverEngine:
                 self.backend.patch_event_times(self.calendar_id, event_id, new_start, new_end)
                 self._pause_between_writes()
 
+            new_start_val = new_start.get("dateTime") or new_start.get("date", "")
             action_obj = RolloverAction(
                 action="shift_morning_plus_6" if is_morning_slot else "roll_to_today",
                 event_id=event_id,
                 summary=summary,
                 old_start=old_start_str,
-                new_start=new_start["dateTime"],
+                new_start=new_start_val,
+                recurring_master_id=recurring_master_id,
             )
             if is_morning_slot:
                 report.shifted_morning_to_plus_6.append(action_obj)
@@ -755,7 +814,7 @@ class DailyRolloverEngine:
         today_date: datetime.date,
         dry_run: bool,
         report: RolloverReport,
-        dates_by_summary: Dict[str, Set[datetime.date]],
+        instances_by_summary_date: Dict[Tuple[str, datetime.date], Set[str]],
         masters_by_summary: Dict[str, List[Dict[str, Any]]],
     ) -> None:
         event_id = event["id"]
@@ -776,8 +835,9 @@ class DailyRolloverEngine:
         if self._routine_occurs_on_any_date(
             summary=summary,
             target_dates=[tomorrow],
-            dates_by_summary=dates_by_summary,
+            instances_by_summary_date=instances_by_summary_date,
             masters_by_summary=masters_by_summary,
+            exclude_event_id=event_id,
         ):
             report.skipped_next_day_routine += 1
             return

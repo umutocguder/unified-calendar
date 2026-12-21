@@ -109,7 +109,11 @@ class TestDailyRollover(unittest.TestCase):
 
     def test_true_daily_recurrence_detection(self):
         self.assertTrue(is_true_daily_recurrence(["RRULE:FREQ=DAILY"]))
-        self.assertTrue(is_true_daily_recurrence(["EXDATE:20261201T010000", "RRULE:FREQ=DAILY;UNTIL=20270101T205959Z"]))
+        self.assertTrue(
+            is_true_daily_recurrence(
+                ["EXDATE:20261201T010000", "RRULE:FREQ=DAILY;UNTIL=20270101T205959Z"]
+            )
+        )
         self.assertTrue(is_true_daily_recurrence(["RRULE:FREQ=DAILY;INTERVAL=1"]))
         self.assertTrue(is_true_daily_recurrence(["RRULE:FREQ=DAILY;BYDAY=MO,TU,WE,TH,FR,SA,SU"]))
         self.assertFalse(is_true_daily_recurrence(["RRULE:FREQ=DAILY;INTERVAL=2"]))
@@ -125,7 +129,9 @@ class TestDailyRollover(unittest.TestCase):
                 {"summary": "ısınma pull soğuma shower bag", "location": "Yüzde Yüz Spor Merkezi"}
             )
         )
-        self.assertTrue(is_sport_event({"summary": "swim shower bag", "location": "Yüzde Yüz Spor Merkezi"}))
+        self.assertTrue(
+            is_sport_event({"summary": "swim shower bag", "location": "Yüzde Yüz Spor Merkezi"})
+        )
         self.assertTrue(is_sport_event({"summary": "mobility ", "location": "*Home"}))
         self.assertTrue(is_sport_event({"summary": "Akşam gym", "location": None}))
         self.assertFalse(
@@ -136,7 +142,9 @@ class TestDailyRollover(unittest.TestCase):
                 }
             )
         )
-        self.assertFalse(is_sport_event({"summary": "git push & pull request review", "location": "Comp"}))
+        self.assertFalse(
+            is_sport_event({"summary": "git push & pull request review", "location": "Comp"})
+        )
 
     def test_master_occurs_on_date(self):
         tz = ZoneInfo("Europe/Istanbul")
@@ -145,13 +153,12 @@ class TestDailyRollover(unittest.TestCase):
             "start": {"dateTime": "2026-11-01T12:00:00+03:00"},
             "recurrence": ["RRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR"],
         }
-        # 2026-12-14 is Monday, 2026-12-15 is Tuesday, 2026-12-19 is Saturday
         self.assertTrue(master_occurs_on_date(weekday_master, datetime.date(2026, 12, 14), tz))
         self.assertTrue(master_occurs_on_date(weekday_master, datetime.date(2026, 12, 15), tz))
         self.assertFalse(master_occurs_on_date(weekday_master, datetime.date(2026, 12, 19), tz))
 
-    def test_rollover_cleanup_sport_and_moved_routines(self):
-        # Test date: Tuesday 2026-12-15
+    def test_rollover_zero_events_left_in_past(self):
+        # Test date: Monday 2026-12-21
         masters = {
             "m_daily_sleep": {
                 "id": "m_daily_sleep",
@@ -168,10 +175,25 @@ class TestDailyRollover(unittest.TestCase):
                 "start": {"dateTime": "2026-11-02T12:00:00+03:00"},
                 "recurrence": ["RRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR"],
             },
-            "m_weekday_mail": {
-                "id": "m_weekday_mail",
-                "start": {"dateTime": "2026-11-02T09:45:00+03:00"},
+            "m_weekday_code": {
+                "id": "m_weekday_code",
+                "start": {"dateTime": "2026-11-02T14:30:00+03:00"},
                 "recurrence": ["RRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR"],
+            },
+            "m_weekly_turkcell": {
+                "id": "m_weekly_turkcell",
+                "start": {"dateTime": "2026-11-06T17:00:00+03:00"},
+                "recurrence": ["RRULE:FREQ=WEEKLY"],
+            },
+            "m_weekly_electronic": {
+                "id": "m_weekly_electronic",
+                "start": {"dateTime": "2026-11-02T10:30:00+03:00"},
+                "recurrence": ["RRULE:FREQ=WEEKLY"],
+            },
+            "m_monthly_fatura": {
+                "id": "m_monthly_fatura",
+                "start": {"dateTime": "2026-10-20T10:30:00+03:00"},
+                "recurrence": ["RRULE:FREQ=MONTHLY;BYMONTHDAY=20"],
             },
             "m_weekly_sport_swim": {
                 "id": "m_weekly_sport_swim",
@@ -200,52 +222,77 @@ class TestDailyRollover(unittest.TestCase):
             },
             # Yesterday daily sleep -> delete
             {
-                "id": "m_daily_sleep_20261214",
+                "id": "m_daily_sleep_20261220",
                 "recurringEventId": "m_daily_sleep",
                 "summary": "sleep",
-                "start": {"dateTime": "2026-12-14T01:00:00+03:00", "timeZone": "Europe/Istanbul"},
-                "end": {"dateTime": "2026-12-14T09:00:00+03:00", "timeZone": "Europe/Istanbul"},
+                "start": {"dateTime": "2026-12-20T01:00:00+03:00", "timeZone": "Europe/Istanbul"},
+                "end": {"dateTime": "2026-12-20T09:00:00+03:00", "timeZone": "Europe/Istanbul"},
             },
-            # Yesterday weekly sport recurring instance -> delete single instance (never carry over)
+            # Yesterday weekly sport recurring instance -> delete single instance
             {
-                "id": "m_weekly_sport_swim_20261214",
+                "id": "m_weekly_sport_swim_20261220",
                 "recurringEventId": "m_weekly_sport_swim",
                 "summary": "swim shower bag",
                 "location": "Yüzde Yüz Spor Merkezi",
-                "start": {"dateTime": "2026-12-14T19:30:00+03:00", "timeZone": "Europe/Istanbul"},
-                "end": {"dateTime": "2026-12-14T21:00:00+03:00", "timeZone": "Europe/Istanbul"},
+                "start": {"dateTime": "2026-12-20T19:30:00+03:00", "timeZone": "Europe/Istanbul"},
+                "end": {"dateTime": "2026-12-20T21:00:00+03:00", "timeZone": "Europe/Istanbul"},
             },
-            # Yesterday one-off sport event -> delete single event (never carry over)
+            # Yesterday one-off sport event -> delete single event
             {
                 "id": "single_past_sport_kosu",
                 "summary": "Akşam koşu",
-                "start": {"dateTime": "2026-12-14T20:00:00+03:00", "timeZone": "Europe/Istanbul"},
-                "end": {"dateTime": "2026-12-14T20:45:00+03:00", "timeZone": "Europe/Istanbul"},
+                "start": {"dateTime": "2026-12-20T20:00:00+03:00", "timeZone": "Europe/Istanbul"},
+                "end": {"dateTime": "2026-12-20T20:45:00+03:00", "timeZone": "Europe/Istanbul"},
             },
-            # Yesterday detached/dragged routine ('elif' occurs on Tuesday too) -> do NOT carry to today
+            # Friday weekday *Code (today is Monday -> occurs today!) -> delete stale Friday instance
             {
-                "id": "detached_yesterday_elif",
+                "id": "m_weekday_code_20261218",
+                "recurringEventId": "m_weekday_code",
+                "summary": "*Code",
+                "start": {"dateTime": "2026-12-18T14:30:00+03:00", "timeZone": "Europe/Istanbul"},
+                "end": {"dateTime": "2026-12-18T16:00:00+03:00", "timeZone": "Europe/Istanbul"},
+            },
+            # Friday detached/dragged routine ('elif' occurs on Monday too!) -> delete stale copy
+            {
+                "id": "detached_friday_elif",
                 "summary": "elif",
-                "start": {"dateTime": "2026-12-14T17:00:00+03:00", "timeZone": "Europe/Istanbul"},
-                "end": {"dateTime": "2026-12-14T18:00:00+03:00", "timeZone": "Europe/Istanbul"},
+                "start": {"dateTime": "2026-12-18T17:00:00+03:00", "timeZone": "Europe/Istanbul"},
+                "end": {"dateTime": "2026-12-18T18:00:00+03:00", "timeZone": "Europe/Istanbul"},
             },
-            # Today's recurring elif (helps index 'elif' as active routine on Tuesday)
+            # Today's recurring elif (helps index 'elif' as active routine on Monday)
             {
-                "id": "m_weekday_elif_20261215",
+                "id": "m_weekday_elif_20261221",
                 "recurringEventId": "m_weekday_elif",
                 "summary": "elif",
-                "start": {"dateTime": "2026-12-15T12:00:00+03:00", "timeZone": "Europe/Istanbul"},
-                "end": {"dateTime": "2026-12-15T18:00:00+03:00", "timeZone": "Europe/Istanbul"},
+                "start": {"dateTime": "2026-12-21T12:00:00+03:00", "timeZone": "Europe/Istanbul"},
+                "end": {"dateTime": "2026-12-21T18:00:00+03:00", "timeZone": "Europe/Istanbul"},
             },
-            # Friday weekday mail (next day Saturday had no mail, keeps recurringEventId) -> untouched
+            # Friday weekly Turkcell my (not daily, does NOT occur today Monday) -> roll to today
             {
-                "id": "m_weekday_mail_20261211",
-                "recurringEventId": "m_weekday_mail",
-                "summary": "*Mail",
-                "start": {"dateTime": "2026-12-11T09:45:00+03:00", "timeZone": "Europe/Istanbul"},
-                "end": {"dateTime": "2026-12-11T09:50:00+03:00", "timeZone": "Europe/Istanbul"},
+                "id": "m_weekly_turkcell_20261218",
+                "recurringEventId": "m_weekly_turkcell",
+                "summary": "Turkcell my",
+                "start": {"dateTime": "2026-12-18T17:00:00+03:00", "timeZone": "Europe/Istanbul"},
+                "end": {"dateTime": "2026-12-18T17:15:00+03:00", "timeZone": "Europe/Istanbul"},
             },
-            # Past yearly -> untouched
+            # Monday weekly electronic, glasses dragged back to Friday -> NO other Monday copy -> roll back to today!
+            {
+                "id": "m_weekly_electronic_20261221",
+                "recurringEventId": "m_weekly_electronic",
+                "summary": "electronic, glasses",
+                "originalStartTime": {"dateTime": "2026-12-21T10:30:00+03:00", "timeZone": "Europe/Istanbul"},
+                "start": {"dateTime": "2026-12-18T17:30:00+03:00", "timeZone": "Europe/Istanbul"},
+                "end": {"dateTime": "2026-12-18T17:45:00+03:00", "timeZone": "Europe/Istanbul"},
+            },
+            # Yesterday monthly fatura (not daily, does NOT occur today Monday) -> roll to today
+            {
+                "id": "m_monthly_fatura_20261220",
+                "recurringEventId": "m_monthly_fatura",
+                "summary": "fatura",
+                "start": {"dateTime": "2026-12-20T10:30:00+03:00", "timeZone": "Europe/Istanbul"},
+                "end": {"dateTime": "2026-12-20T10:30:00+03:00", "timeZone": "Europe/Istanbul"},
+            },
+            # Past yearly all-day (not daily, does NOT occur today) -> roll to today
             {
                 "id": "m_yearly_20261130",
                 "recurringEventId": "m_yearly",
@@ -253,7 +300,22 @@ class TestDailyRollover(unittest.TestCase):
                 "start": {"date": "2026-11-30"},
                 "end": {"date": "2026-12-01"},
             },
-            # Monthly teeth anchor in upcoming days (only 1st of month -> NOT Dec 15!)
+            # Past single all-day task -> roll to today so past has zero events
+            {
+                "id": "single_all_day",
+                "summary": "Trip",
+                "start": {"date": "2026-12-20"},
+                "end": {"date": "2026-12-21"},
+            },
+            # Ambiguous recurring event whose master fails lookup -> fall back to roll to today
+            {
+                "id": "unknown_master_20261219",
+                "recurringEventId": "missing_master_id",
+                "summary": "Ambiguous reminder",
+                "start": {"dateTime": "2026-12-19T11:00:00+03:00", "timeZone": "Europe/Istanbul"},
+                "end": {"dateTime": "2026-12-19T11:30:00+03:00", "timeZone": "Europe/Istanbul"},
+            },
+            # Monthly teeth anchor in upcoming days (only 1st of month -> NOT Dec 21!)
             {
                 "id": "m_monthly_teeth_20270101",
                 "recurringEventId": "m_monthly_teeth",
@@ -261,77 +323,65 @@ class TestDailyRollover(unittest.TestCase):
                 "start": {"dateTime": "2027-01-01T07:30:00+03:00", "timeZone": "Europe/Istanbul"},
                 "end": {"dateTime": "2027-01-01T08:00:00+03:00", "timeZone": "Europe/Istanbul"},
             },
-            # Past single 'teeth' on Dec 14 -> should STILL roll to today (Dec 15) because monthly teeth isn't on Dec 15
+            # Past single 'teeth' on Dec 20 -> roll to today (Dec 21)
             {
                 "id": "single_past_teeth",
                 "summary": "teeth",
-                "start": {"dateTime": "2026-12-14T16:00:00+03:00", "timeZone": "Europe/Istanbul"},
-                "end": {"dateTime": "2026-12-14T16:30:00+03:00", "timeZone": "Europe/Istanbul"},
+                "start": {"dateTime": "2026-12-20T16:00:00+03:00", "timeZone": "Europe/Istanbul"},
+                "end": {"dateTime": "2026-12-20T16:30:00+03:00", "timeZone": "Europe/Istanbul"},
             },
-            # Past single afternoon task (2026-12-13) -> move to today (2026-12-15)
-            {
-                "id": "single_past_task",
-                "summary": "Send invoice",
-                "start": {"dateTime": "2026-12-13T15:00:00+03:00", "timeZone": "Europe/Istanbul"},
-                "end": {"dateTime": "2026-12-13T15:30:00+03:00", "timeZone": "Europe/Istanbul"},
-            },
-            # Past single morning task (yesterday 07:30) -> shift to today + 6 days (2026-12-21)
+            # Past single morning task (yesterday 07:30) -> shift to today + 6 days (2026-12-27)
             {
                 "id": "single_past_morning_task",
                 "summary": "Review tax",
-                "start": {"dateTime": "2026-12-14T07:30:00+03:00", "timeZone": "Europe/Istanbul"},
-                "end": {"dateTime": "2026-12-14T08:00:00+03:00", "timeZone": "Europe/Istanbul"},
+                "start": {"dateTime": "2026-12-20T07:30:00+03:00", "timeZone": "Europe/Istanbul"},
+                "end": {"dateTime": "2026-12-20T08:00:00+03:00", "timeZone": "Europe/Istanbul"},
             },
-            # Past cross-midnight single task -> move to today 23:00 -> tomorrow 01:00
+            # Past cross-midnight single task -> roll to today 23:00 -> tomorrow 01:00
             {
                 "id": "single_cross_midnight",
                 "summary": "Night deploy",
-                "start": {"dateTime": "2026-12-14T23:00:00+03:00", "timeZone": "Europe/Istanbul"},
-                "end": {"dateTime": "2026-12-15T01:00:00+03:00", "timeZone": "Europe/Istanbul"},
-            },
-            # Past single all-day -> untouched
-            {
-                "id": "single_all_day",
-                "summary": "Trip",
-                "start": {"date": "2026-12-14"},
-                "end": {"date": "2026-12-15"},
+                "start": {"dateTime": "2026-12-20T23:00:00+03:00", "timeZone": "Europe/Istanbul"},
+                "end": {"dateTime": "2026-12-21T01:00:00+03:00", "timeZone": "Europe/Istanbul"},
             },
             # Past daily all-day routine -> delete single instance
             {
-                "id": "m_daily_all_day_20261214",
+                "id": "m_daily_all_day_20261220",
                 "recurringEventId": "m_daily_charge",
                 "summary": "REMEMBER",
-                "start": {"date": "2026-12-14"},
-                "end": {"date": "2026-12-15"},
+                "start": {"date": "2026-12-20"},
+                "end": {"date": "2026-12-21"},
+            },
+            # System birthday (non-default eventType) -> always untouched
+            {
+                "id": "bday_20261015",
+                "eventType": "birthday",
+                "recurringEventId": "bday_master",
+                "summary": "Birthday",
+                "start": {"date": "2026-10-15"},
+                "end": {"date": "2026-10-16"},
             },
             # Today's daily sleep (01:00-09:00) -> untouched
             {
-                "id": "m_daily_sleep_20261215",
+                "id": "m_daily_sleep_20261221",
                 "recurringEventId": "m_daily_sleep",
                 "summary": "sleep",
-                "start": {"dateTime": "2026-12-15T01:00:00+03:00", "timeZone": "Europe/Istanbul"},
-                "end": {"dateTime": "2026-12-15T09:00:00+03:00", "timeZone": "Europe/Istanbul"},
+                "start": {"dateTime": "2026-12-21T01:00:00+03:00", "timeZone": "Europe/Istanbul"},
+                "end": {"dateTime": "2026-12-21T09:00:00+03:00", "timeZone": "Europe/Istanbul"},
             },
-            # Today's morning backlog item (06:45) -> shift +6 days to 2026-12-21
+            # Today's morning backlog item (06:45) -> shift +6 days to 2026-12-27
             {
                 "id": "today_morning_abb",
                 "summary": "ABB",
-                "start": {"dateTime": "2026-12-15T06:45:00+03:00", "timeZone": "Europe/Istanbul"},
-                "end": {"dateTime": "2026-12-15T07:00:00+03:00", "timeZone": "Europe/Istanbul"},
-            },
-            # Today's zero-duration morning backlog item (08:15) -> shift +6 days
-            {
-                "id": "today_morning_zero",
-                "summary": "Miss betty",
-                "start": {"dateTime": "2026-12-15T08:15:00+03:00", "timeZone": "Europe/Istanbul"},
-                "end": {"dateTime": "2026-12-15T08:15:00+03:00", "timeZone": "Europe/Istanbul"},
+                "start": {"dateTime": "2026-12-21T06:45:00+03:00", "timeZone": "Europe/Istanbul"},
+                "end": {"dateTime": "2026-12-21T07:00:00+03:00", "timeZone": "Europe/Istanbul"},
             },
             # Today's 09:00 sharp single task -> stays on today
             {
                 "id": "today_0900",
                 "summary": "Morning standup",
-                "start": {"dateTime": "2026-12-15T09:00:00+03:00", "timeZone": "Europe/Istanbul"},
-                "end": {"dateTime": "2026-12-15T09:30:00+03:00", "timeZone": "Europe/Istanbul"},
+                "start": {"dateTime": "2026-12-21T09:00:00+03:00", "timeZone": "Europe/Istanbul"},
+                "end": {"dateTime": "2026-12-21T09:30:00+03:00", "timeZone": "Europe/Istanbul"},
             },
         ]
 
@@ -342,55 +392,70 @@ class TestDailyRollover(unittest.TestCase):
             telemetry=self.telemetry,
         )
 
-        # Dry run first must make zero writes
-        dry_report = engine.run(today=datetime.date(2026, 12, 15), dry_run=True)
+        # Dry run must make zero writes
+        dry_report = engine.run(today=datetime.date(2026, 12, 21), dry_run=True)
         self.assertEqual(len(backend.deleted_instance_ids), 0)
         self.assertEqual(len(backend.deleted_single_ids), 0)
         self.assertEqual(len(backend.patched_events), 0)
         self.assertEqual(len(dry_report.deleted_daily_instances), 3)
         self.assertEqual(len(dry_report.deleted_sport_events), 2)
-        self.assertEqual(len(dry_report.rolled_to_today), 3)
-        self.assertEqual(len(dry_report.shifted_morning_to_plus_6), 3)
-        self.assertEqual(dry_report.skipped_next_day_routine, 1)
+        self.assertEqual(len(dry_report.deleted_redundant_routines), 2)
+        self.assertEqual(len(dry_report.rolled_to_today), 8)
+        self.assertEqual(len(dry_report.shifted_morning_to_plus_6), 2)
 
         # Live run applies updates
-        report = engine.run(today=datetime.date(2026, 12, 15), dry_run=False)
+        report = engine.run(today=datetime.date(2026, 12, 21), dry_run=False)
         self.assertEqual(
             set(backend.deleted_instance_ids),
             {
                 "m_daily_charge_20261115",
-                "m_daily_sleep_20261214",
-                "m_daily_all_day_20261214",
-                "m_weekly_sport_swim_20261214",
+                "m_daily_sleep_20261220",
+                "m_daily_all_day_20261220",
+                "m_weekly_sport_swim_20261220",
+                "m_weekday_code_20261218",
             },
         )
-        self.assertEqual(backend.deleted_single_ids, ["single_past_sport_kosu"])
-        self.assertEqual(report.skipped_non_daily_recurring, 2)
-        self.assertEqual(report.skipped_next_day_routine, 1)
-        self.assertEqual(report.skipped_all_day, 1)
+        self.assertEqual(
+            set(backend.deleted_single_ids),
+            {"single_past_sport_kosu", "detached_friday_elif"},
+        )
+        self.assertEqual(report.skipped_non_default_type, 1)
 
         by_id = {ev["id"]: ev for ev in backend.events}
-        self.assertEqual(by_id["single_past_task"]["start"]["dateTime"], "2026-12-15T15:00:00+03:00")
-        self.assertEqual(by_id["single_past_teeth"]["start"]["dateTime"], "2026-12-15T16:00:00+03:00")
-        self.assertEqual(by_id["single_past_morning_task"]["start"]["dateTime"], "2026-12-21T07:30:00+03:00")
-        self.assertEqual(by_id["single_cross_midnight"]["start"]["dateTime"], "2026-12-15T23:00:00+03:00")
-        self.assertEqual(by_id["single_cross_midnight"]["end"]["dateTime"], "2026-12-16T01:00:00+03:00")
-        self.assertEqual(by_id["today_morning_abb"]["start"]["dateTime"], "2026-12-21T06:45:00+03:00")
-        self.assertEqual(by_id["today_morning_zero"]["start"]["dateTime"], "2026-12-21T08:15:00+03:00")
-        self.assertEqual(by_id["today_0900"]["start"]["dateTime"], "2026-12-15T09:00:00+03:00")
-        # Detached yesterday routine must remain untouched (not carried over to today)
-        self.assertEqual(by_id["detached_yesterday_elif"]["start"]["dateTime"], "2026-12-14T17:00:00+03:00")
-        self.assertIn("m_weekday_mail_20261211", by_id)
-        self.assertIn("m_yearly_20261130", by_id)
-        self.assertIn("m_daily_sleep_20261215", by_id)
+        self.assertEqual(by_id["m_weekly_turkcell_20261218"]["start"]["dateTime"], "2026-12-21T17:00:00+03:00")
+        self.assertEqual(by_id["m_weekly_electronic_20261221"]["start"]["dateTime"], "2026-12-21T17:30:00+03:00")
+        self.assertEqual(by_id["m_monthly_fatura_20261220"]["start"]["dateTime"], "2026-12-21T10:30:00+03:00")
+        self.assertEqual(by_id["m_yearly_20261130"]["start"]["date"], "2026-12-21")
+        self.assertEqual(by_id["single_all_day"]["start"]["date"], "2026-12-21")
+        self.assertEqual(by_id["unknown_master_20261219"]["start"]["dateTime"], "2026-12-21T11:00:00+03:00")
+        self.assertEqual(by_id["single_past_teeth"]["start"]["dateTime"], "2026-12-21T16:00:00+03:00")
+        self.assertEqual(by_id["single_past_morning_task"]["start"]["dateTime"], "2026-12-27T07:30:00+03:00")
+        self.assertEqual(by_id["single_cross_midnight"]["start"]["dateTime"], "2026-12-21T23:00:00+03:00")
+        self.assertEqual(by_id["single_cross_midnight"]["end"]["dateTime"], "2026-12-22T01:00:00+03:00")
+        self.assertEqual(by_id["today_morning_abb"]["start"]["dateTime"], "2026-12-27T06:45:00+03:00")
+        self.assertEqual(by_id["today_0900"]["start"]["dateTime"], "2026-12-21T09:00:00+03:00")
+
+        # Critical invariant: ZERO default events remain strictly before today_date!
+        tz = ZoneInfo("Europe/Istanbul")
+        past_remaining = [
+            ev for ev in backend.events
+            if ev.get("eventType", "default") == "default"
+            and (
+                datetime.datetime.fromisoformat(ev["start"]["dateTime"]).astimezone(tz).date()
+                if "dateTime" in ev["start"]
+                else datetime.date.fromisoformat(ev["start"]["date"])
+            ) < datetime.date(2026, 12, 21)
+        ]
+        self.assertEqual(past_remaining, [])
 
         # Second run on the same day must be an idempotent no-op
         backend.deleted_instance_ids.clear()
         backend.deleted_single_ids.clear()
         backend.patched_events.clear()
-        second_report = engine.run(today=datetime.date(2026, 12, 15), dry_run=False)
+        second_report = engine.run(today=datetime.date(2026, 12, 21), dry_run=False)
         self.assertEqual(len(second_report.deleted_daily_instances), 0)
         self.assertEqual(len(second_report.deleted_sport_events), 0)
+        self.assertEqual(len(second_report.deleted_redundant_routines), 0)
         self.assertEqual(len(second_report.rolled_to_today), 0)
         self.assertEqual(len(second_report.shifted_morning_to_plus_6), 0)
 

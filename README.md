@@ -93,10 +93,10 @@ A browser window will open asking for permission. Once granted, tokens are safel
 ## 5. Autonomous Daily Rollover & Backlog Shifter
 `scripts/rollover_calendar.py` keeps the primary `All` (`umutocgdr@gmail.com`) calendar clean every morning:
 
-1. **Past `FREQ=DAILY` Cleanup:** Deletes uncompleted single instances of true daily (`FREQ=DAILY`) events from previous days (including multi-day offline gaps), strictly one occurrence at a time — never touching recurring masters, weekday (`MO-FR`), weekly, monthly, or yearly series.
+1. **Past `FREQ=DAILY` Cleanup:** Deletes uncompleted single instances of true daily (`FREQ=DAILY`) events from previous days (including multi-day offline gaps), strictly one occurrence at a time — never touching recurring series masters.
 2. **Past Sport Cleanup:** Deletes leftover past sport/fitness events and occurrences (`koşu`, `swim`, `mobility`, `gym`, `spor`, `ısınma ... soğuma`, etc.) without rolling them over to today, strictly one occurrence/event at a time.
-3. **Next-Day Routine Protection:** Never rolls over a past routine (even if its time was moved/dragged and detached) when that routine also occurs on the next day or today.
-4. **Unfinished Task Rollover:** Moves remaining leftover non-recurring timed events from previous days onto today (preserving time of day and duration).
+3. **Redundant Routine Cleanup:** Deletes past occurrences (including dragged/detached copies) of routines that already occur on the next day or today, preventing duplicate entries on today while keeping the past empty.
+4. **Zero-Past Rollover:** Moves all other leftover past events (single tasks, non-daily weekly/monthly/yearly recurring occurrences, all-day default tasks, or ambiguous events) onto today (preserving time of day and duration, or shifting `00:00–09:00` items to `+6 days`).
 5. **00:00–09:00 Backlog Shift (+6 Days):** Shifts non-recurring timed events starting between `00:00` and `09:00` on today's schedule forward by 6 days.
 
 ### Preview (Dry Run) & Live Execution
