@@ -6,7 +6,7 @@
 set -euo pipefail
 
 LABEL="com.11hopem.unified-calendar-rollover"
-PROJECT_DIR="/Users/umut/mycodespaces/unified-calendar"
+PROJECT_DIR="/Users/umut/Job/personal/unified-calendar"
 PLIST_PATH="$HOME/Library/LaunchAgents/${LABEL}.plist"
 UID_NUM="$(id -u)"
 

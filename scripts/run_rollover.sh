@@ -5,7 +5,7 @@
 
 set -euo pipefail
 
-PROJECT_DIR="/Users/umut/mycodespaces/unified-calendar"
+PROJECT_DIR="/Users/umut/Job/personal/unified-calendar"
 cd "$PROJECT_DIR"
 mkdir -p "$PROJECT_DIR/logs"
 
